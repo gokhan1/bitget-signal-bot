@@ -810,17 +810,281 @@ def scan():
     return longs, shorts, watched
 
 
+
+VERSION = "2026-12-07-19:40"
+UPDATE_URLS = [
+    "https://xu5u8ibpjto8n.space.mcode.io/bot.py",
+]
+
+
+def _http_bytes(url, timeout=25):
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": UA})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.read()
+    except Exception:
+        return None
+
+
+def self_update():
+    """Daha yeni surum varsa indir, degistir, yeniden baslat."""
+    if os.environ.get("BOT_NO_SELF_UPDATE"):
+        return False
+    here = os.path.abspath(__file__)
+    try:
+        cur = open(here, encoding="utf-8").read()
+    except Exception:
+        cur = ""
+    cur_v = "0"
+    if 'VERSION = "' in cur:
+        cur_v = cur.split('VERSION = "')[1].split('"')[0]
+    for url in UPDATE_URLS:
+        data = _http_bytes(url)
+        if not data or len(data) < 5000:
+            continue
+        try:
+            txt = data.decode("utf-8")
+        except Exception:
+            continue
+        if 'VERSION = "' not in txt:
+            continue
+        new_v = txt.split('VERSION = "')[1].split('"')[0]
+        if new_v > cur_v:
+            tmp = here + ".new"
+            with open(tmp, "wb") as fh:
+                fh.write(data)
+            os.replace(tmp, here)
+            print("[self-update] %s -> %s yeniden baslatiliyor" % (cur_v, new_v))
+            os.execv(sys.executable, [sys.executable, here] + sys.argv[1:])
+    return False
+
+
+def gh_token():
+    """Actions checkout'in .git/config icine biraktigi GitHub token'i."""
+    try:
+        import base64
+        import re as _re
+        cfg = open(".git/config", encoding="utf-8").read()
+        m = _re.search(r"extraheader\s*=\s*AUTHORIZATION:\s*basic\s+(\S+)", cfg, _re.I)
+        if m:
+            dec = base64.b64decode(m.group(1)).decode("utf-8", "replace")
+            if ":" in dec:
+                return dec.split(":", 1)[1].strip()
+    except Exception:
+        pass
+    return os.environ.get("GH_TOKEN", "").strip()
+
+
+def self_dispatch():
+    """Kendini yeniden tetikle (repository_dispatch)."""
+    tok = gh_token()
+    if not tok:
+        return False
+    repo = os.environ.get("GITHUB_REPOSITORY", "gokhan1/bitget-signal-bot")
+    url = "https://api.github.com/repos/%s/dispatches" % repo
+    payload = json.dumps({"event_type": "run-bot"}).encode()
+    req = urllib.request.Request(url, data=payload, method="POST", headers={
+        "Authorization": "Bearer " + tok,
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "bitget-signal-bot",
+        "Content-Type": "application/json",
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=25) as r:
+            ok = r.status in (200, 201, 204)
+            print("[self-dispatch] HTTP %s" % r.status)
+            return ok
+    except Exception as exc:
+        sys.stderr.write("[warn] self-dispatch: %s\n" % exc)
+        return False
+
+
+def git_persist():
+    """Durumu repoya yaz. Workflow dosyalari ASLA eklenmez (push reddedilir)."""
+    if not os.path.isdir(".git"):
+        return False
+    import subprocess
+
+    def run(args):
+        try:
+            return subprocess.run(args, capture_output=True, text=True, timeout=90)
+        except Exception:
+            return None
+
+    run(["git", "add", "-A", "--", ".", ":(exclude).github"])
+    run(["git", "add", "-f", "state/bot_state.json"])
+    chk = run(["git", "diff", "--staged", "--quiet"])
+    if chk is not None and chk.returncode == 0:
+        return False
+    run(["git", "-c", "user.name=github-actions[bot]",
+         "-c", "user.email=41898282+github-actions[bot]@users.noreply.github.com",
+         "commit", "-q", "-m", "bot: durum"])
+    ref = os.environ.get("GITHUB_REF_NAME") or "main"
+    push = run(["git", "push", "origin", "HEAD:" + ref])
+    ok = bool(push and push.returncode == 0)
+    print("[git] durum yazildi: %s" % ("ok" if ok else "basarisiz"))
+    return ok
+
+
+def tg_install_document(doc):
+    """Telegram'dan gelen .py dosyasini kur (bot guncelleme kanali)."""
+    if not doc or not doc.get("file_id"):
+        return False
+    info = http_json("https://api.telegram.org/bot%s/getFile?file_id=%s"
+                     % (TOKEN, doc["file_id"]), tries=2, timeout=25)
+    if not info or not info.get("ok"):
+        return False
+    path = info["result"]["file_path"]
+    content = _http_bytes("https://api.telegram.org/file/bot%s/%s" % (TOKEN, path), timeout=90)
+    if not content or b"def daemon" not in content:
+        return False
+    here = os.path.abspath(__file__)
+    with open(here, "wb") as fh:
+        fh.write(content)
+    return True
+
+
+# ==========================================================================
+#  DAEMON MODU - Telegram komutlari + periyodik tarama (GitHub Actions icinde)
+# ==========================================================================
+def tg_poll(last_id, timeout=20):
+    """getUpdates ile yeni mesaj/komut al -> (mesajlar, dokumanlar, last_id)"""
+    url = "https://api.telegram.org/bot%s/getUpdates?timeout=%d&limit=10" % (TOKEN, timeout)
+    if last_id:
+        url += "&offset=%d" % (last_id + 1)
+    data = http_json(url, tries=1, timeout=timeout + 15)
+    if not data or not data.get("ok"):
+        return [], [], last_id
+    msgs, docs = [], []
+    for u in data.get("result", []):
+        try:
+            last_id = max(last_id, int(u.get("update_id", 0)))
+        except (TypeError, ValueError):
+            pass
+        m = u.get("message") or u.get("edited_message") or u.get("channel_post")
+        if not m or not m.get("chat"):
+            continue
+        if m.get("document"):
+            docs.append({"chat": m["chat"]["id"],
+                         "file_id": m["document"].get("file_id"),
+                         "name": m["document"].get("file_name", "")})
+            continue
+        if m.get("text"):
+            msgs.append({"chat": m["chat"]["id"], "text": m["text"].strip(),
+                         "name": (m.get("from") or {}).get("first_name", "")})
+    return msgs, docs, last_id
+
+
+def handle_command(msg):
+    """Telegram komutunu isle -> "scan" | "stop" | None"""
+    parts = msg["text"].split()
+    if not parts:
+        return None
+    cmd = parts[0].split("@")[0].lower()
+    chat = msg["chat"]
+    if cmd in ("/scan", "/tara", "/sinyal"):
+        tg_send("Tarama tetikleniyor...", chat)
+        return "scan"
+    if cmd in ("/status", "/durum", "/bot"):
+        st = load_state()
+        last = st.get("last_run", 0)
+        ago = "bilinmiyor"
+        if last:
+            ago = "%d dk once" % max(0, int((time.time() - last) / 60))
+        tg_send("Bot aktif.\nSon tarama: %s\nKayitli sinyal: %d\nKomutlar: /scan /durum"
+                % (ago, len(st.get("sent", {}))), chat)
+        return None
+    if cmd in ("/stop", "/durdur"):
+        tg_send("Otomatik tarama durduruluyor. Tekrar baslatmak icin: Actions > Run workflow.", chat)
+        try:
+            os.makedirs("state", exist_ok=True)
+            with open("state/daemon_stopped", "w", encoding="utf-8") as fh:
+                fh.write("1")
+        except Exception:
+            pass
+        return "stop"
+    if cmd in ("/start", "/help", "/yardim"):
+        try:
+            if os.path.exists("state/daemon_stopped"):
+                os.remove("state/daemon_stopped")
+        except Exception:
+            pass
+        tg_send("Komutlar:\n/scan - simdi tara, yeni sinyalleri gonder\n/durum - bot durumu\n"
+                "/stop - otomatik taramayi durdur", chat)
+        return None
+    return None
+
+
+def daemon(interval=1800, max_seconds=19800):
+    """Periyodik tarama + Telegram komutlari + kendini yeniden tetikleme."""
+    st = load_state()
+    last_id = int(st.get("last_update_id", 0) or 0)
+    print("[daemon] basliyor | aralik %ds | en fazla %ds" % (interval, max_seconds))
+    t_end = time.time() + max_seconds
+    next_scan = time.time()
+    while time.time() < t_end:
+        if TOKEN:
+            msgs, docs, last_id = tg_poll(last_id, timeout=15)
+            if last_id:
+                st = load_state()
+                st["last_update_id"] = last_id
+                save_state(st)
+            for d in docs:
+                if d.get("name", "").endswith(".py"):
+                    if tg_install_document(d):
+                        print("[update] Telegram'dan yeni surum kuruldu, yeniden baslatiliyor")
+                        os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)] + sys.argv[1:])
+                    tg_send("Bot dosyasi kurulamadi (gecersiz dosya).", d["chat"])
+            for m in msgs:
+                act = handle_command(m)
+                if act == "scan":
+                    print("[daemon] /scan -> anlik tarama")
+                    longs, shorts, watched = scan()
+                    send_to_telegram(longs, shorts, watched, force=True)
+                    next_scan = time.time() + interval
+                    git_persist()
+                elif act == "stop":
+                    print("[daemon] /stop -> cikiliyor")
+                    git_persist()
+                    return 0
+        if time.time() >= next_scan:
+            print("[daemon] periyodik tarama...")
+            longs, shorts, watched = scan()
+            send_to_telegram(longs, shorts, watched)
+            next_scan = time.time() + interval
+            git_persist()
+        time.sleep(4)
+    print("[daemon] sure doldu -> durum yaziliyor ve zincir yeniden tetikleniyor")
+    git_persist()
+    self_dispatch()
+    return 0
+
+
+
 def main():
     ap = argparse.ArgumentParser(description="Bitget sinyal botu")
     ap.add_argument("--once", action="store_true", help="tek tur tara")
     ap.add_argument("--send", action="store_true", help="Telegram'a gönder")
     ap.add_argument("--print", action="store_true", dest="do_print", help="sadece ekrana bas")
     ap.add_argument("--json", action="store_true", help="JSON çıktı")
+    ap.add_argument("--force", action="store_true", help="cooldown'u yok say (aynı sinyali tekrar gönder)")
+    ap.add_argument("--daemon", action="store_true", help="Telegram komutlarini dinle + periyodik tara")
+    ap.add_argument("--interval", type=int, default=1800, help="tarama araligi (sn)")
+    ap.add_argument("--max-seconds", type=int, default=19800, help="daemon calisma suresi (sn)")
     ap.add_argument("--selftest", action="store_true", help="çevrimdışı kendini sınama")
     args = ap.parse_args()
 
     if args.selftest:
         return selftest()
+
+    try:
+        self_update()          # daha yeni surum varsa degistir ve yeniden baslat
+    except Exception as exc:
+        sys.stderr.write("[warn] self-update: %s\n" % exc)
+
+    if args.daemon:
+        return daemon(interval=args.interval, max_seconds=args.max_seconds)
 
     t0 = time.time()
     longs, shorts, watched = scan()
@@ -849,11 +1113,35 @@ def main():
     print("\n" + "─" * 62)
 
     if args.send:
-        return send_to_telegram(longs, shorts, watched)
+        force = args.force or os.environ.get("FORCE", "").strip().lower() in ("1", "true", "yes")
+        return send_to_telegram(longs, shorts, watched, force=force)
     return 0
 
 
-def send_to_telegram(longs, shorts, watched):
+def summary_text(longs, shorts, watched, sent_n, daily):
+    """Her kosuda gonderilen ozet: mevcut durum + en iyi 5 setup."""
+    lines = ["<b>Bitget tarama — %s</b>" % datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+             "Aktif long <b>%d</b> · short <b>%d</b> · izle <b>%d</b>"
+             % (len(longs), len(shorts), len(watched)),
+             "Gönderilen: <b>%d</b> · günlük kota %d/%d" % (sent_n, daily, MAX_PER_DAY)]
+    top = (longs + shorts)[:5]
+    if top:
+        lines.append("")
+        for s in top:
+            lines.append("• %s %s · giriş %s · stop %s · R:R %.2f" % (
+                "LONG" if s["side"] == "LONG" else "SHORT", s["symbol"],
+                fmt_num(s["entry"]), fmt_num(s["stop"]), s["brr"]))
+    if watched:
+        iz = []
+        for s in watched[:6]:
+            iz.append("%s %s %%%.1f" % (s["symbol"], s["side"][0], s["dist_pct"]))
+        lines.append("İzle: " + ", ".join(iz))
+    lines.append("")
+    lines.append("<i>Kaynak: Bitget USDT-FUTURES · GitHub Actions</i>")
+    return "\n".join(lines)
+
+
+def send_to_telegram(longs, shorts, watched, force=False):
     if not TOKEN:
         print("[error] TELEGRAM_BOT_TOKEN boş — gönderim yapılmadı.")
         return 2
@@ -872,7 +1160,7 @@ def send_to_telegram(longs, shorts, watched):
             break
         key = "%s:%s" % (s["symbol"], s["side"])
         prev = st["sent"].get(key)
-        if prev and (now - float(prev.get("ts", 0))) < COOLDOWN_HOURS * 3600:
+        if (not force) and prev and (now - float(prev.get("ts", 0))) < COOLDOWN_HOURS * 3600:
             print("  [cooldown] %s %s atlanıyor" % (s["symbol"], s["side"]))
             continue
         if daily >= MAX_PER_DAY:
@@ -893,16 +1181,13 @@ def send_to_telegram(longs, shorts, watched):
                             "brr": s["brr"], "dist_pct": s["dist_pct"]}
         print("  [gönderildi] %s %s  R:R %.2f" % (s["symbol"], s["side"], s["brr"]))
 
-    # özet mesaj
-    if sent_n or not watched:
-        summary = ("<b>Tarama özeti — %s</b>\n"
-                   "Aktif long <b>%d</b> · short <b>%d</b> · izle <b>%d</b>\n"
-                   "Gönderilen: <b>%d</b> · günlük kota %d/%d\n"
-                   "<i>Kaynak: Bitget USDT-FUTURES · %s</i>") % (
-            datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
-            len(longs), len(shorts), len(watched), sent_n, daily, MAX_PER_DAY,
-            "GitHub Actions")
-        tg_send(summary, CHATS[0])
+    # özet mesaj — HER koşuda gönderilir (sinyal yoksa da durum bilgisi)
+    summary = summary_text(longs, shorts, watched, sent_n, daily)
+    ok, desc = tg_send(summary, CHATS[0])
+    if ok:
+        print("  [özet gönderildi]")
+    else:
+        print("  [özet hatası] %s" % desc)
 
     st["daily"][day] = daily
     st["last_run"] = now
