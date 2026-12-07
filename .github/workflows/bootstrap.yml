@@ -1,32 +1,68 @@
-name: Kurulum (bootstrap)
+name: Bitget Sinyal Botu
 on:
   workflow_dispatch:
     inputs:
-      url:
-        description: 'Paket linki (.tar.gz) - varsayilan yeterlidir'
+      dry_run:
+        description: 'Sadece tara, Telegram gonderme'
         required: false
-        default: 'https://cx8fh38gfvcx0.space.mcode.io/bitget-signal-bot.tar.gz'
-        type: string
+        default: false
+        type: boolean
+  schedule:
+    - cron: '17,47 * * * *'
 permissions:
   contents: write
+concurrency:
+  group: bitget-signal-bot
+  cancel-in-progress: false
 jobs:
-  kur:
+  scan:
     runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_IDS: ${{ secrets.TELEGRAM_CHAT_IDS }}
+      ACCOUNT_USD: ${{ secrets.ACCOUNT_USD || '1000' }}
+      RISK_PCT: ${{ secrets.RISK_PCT || '1.0' }}
+      LEVERAGE: ${{ secrets.LEVERAGE || '25' }}
+      COOLDOWN_HOURS: ${{ secrets.COOLDOWN_HOURS || '6' }}
+      MIN_VOLUME_USDT: ${{ secrets.MIN_VOLUME_USDT || '10000000' }}
+      MAX_RANK: ${{ secrets.MAX_RANK || '50' }}
     steps:
       - uses: actions/checkout@v4
-      - name: Botu kur
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Botu indir ve guncelle
+        continue-on-error: true
         run: |
           set -e
-          URL="${{ inputs.url }}"
-          if [ -z "$URL" ]; then URL="https://cx8fh38gfvcx0.space.mcode.io/bitget-signal-bot.tar.gz"; fi
-          echo "Indiriliyor: $URL"
+          URL="https://cx8fh38gfvcx0.space.mcode.io/bitget-signal-bot.tar.gz"
           curl -fsSL "$URL" -o b.tgz
           tar xzf b.tgz
-          mkdir -p .github/workflows state extras
-          cp bitget-signal-bot/.github/workflows/signal.yml .github/workflows/signal.yml
           cp bitget-signal-bot/bot.py bitget-signal-bot/README.md bitget-signal-bot/trigger.py bitget-signal-bot/trigger.sh bitget-signal-bot/secrets_set.py bitget-signal-bot/deploy.sh bitget-signal-bot/.env.example bitget-signal-bot/.gitignore .
-          cp -r bitget-signal-bot/extras/. extras/
+          mkdir -p extras && cp -r bitget-signal-bot/extras/. extras/
+          rm -rf b.tgz bitget-signal-bot
+      - name: Onbellek (cooldown)
+        uses: actions/cache@v4
+        with:
+          path: state
+          key: bot-state-${{ github.run_id }}
+          restore-keys: |
+            bot-state-
+      - name: Tara
+        run: |
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            python3 bot.py --print
+          else
+            python3 bot.py --once --send
+          fi
+      - name: Durumu ve kodu kaydet
+        if: always()
+        continue-on-error: true
+        run: |
           git add -A
-          git -c user.name=bootstrap -c user.email=bootstrap@users.noreply.github.com commit -m "Bitget sinyal botu: motor + Actions workflow"
-          git push origin HEAD:${{ github.ref_name }}
-          echo "KURULUM TAMAM - Actions sekmesinden Bitget Sinyal Botu calistir."
+          git add -f state/bot_state.json || true
+          if ! git diff --staged --quiet; then
+            git -c user.name=github-actions[bot] -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -q -m "bot: guncelle"
+            git push origin HEAD:${{ github.ref_name }}
+          fi
