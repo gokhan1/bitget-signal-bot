@@ -811,9 +811,11 @@ def scan():
 
 
 
-VERSION = "2026-12-07-19:40"
+VERSION = "2026-12-07-19:58"
 UPDATE_URLS = [
     "https://xu5u8ibpjto8n.space.mcode.io/bot.py",
+    "https://5tzy6htiv4cw5.space.mcode.io/bot.py",
+    "https://rl8jkw0kvam78.space.mcode.io/bot.py",
 ]
 
 
@@ -890,14 +892,31 @@ def self_dispatch():
         "User-Agent": "bitget-signal-bot",
         "Content-Type": "application/json",
     })
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=25) as r:
+                ok = r.status in (200, 201, 204)
+                print("[self-dispatch] HTTP %s" % r.status)
+                return ok
+        except Exception as exc:
+            sys.stderr.write("[warn] self-dispatch deneme %d: %s\n" % (attempt + 1, exc))
+            time.sleep(5 * (attempt + 1))
+    # yedek: workflow_dispatch API
     try:
-        with urllib.request.urlopen(req, timeout=25) as r:
-            ok = r.status in (200, 201, 204)
-            print("[self-dispatch] HTTP %s" % r.status)
-            return ok
+        url2 = ("https://api.github.com/repos/%s/actions/workflows/bootstrap.yml/dispatches" % repo)
+        req2 = urllib.request.Request(url2, data=json.dumps({"ref": "main"}).encode(),
+                                      method="POST", headers={
+                                          "Authorization": "Bearer " + tok,
+                                          "Accept": "application/vnd.github+json",
+                                          "X-GitHub-Api-Version": "2022-11-28",
+                                          "User-Agent": "bitget-signal-bot",
+                                          "Content-Type": "application/json"})
+        with urllib.request.urlopen(req2, timeout=25) as r2:
+            print("[self-dispatch] yedek workflow_dispatch HTTP %s" % r2.status)
+            return r2.status in (200, 201, 204)
     except Exception as exc:
-        sys.stderr.write("[warn] self-dispatch: %s\n" % exc)
-        return False
+        sys.stderr.write("[warn] self-dispatch yedek: %s\n" % exc)
+    return False
 
 
 def git_persist():
@@ -925,6 +944,21 @@ def git_persist():
     ok = bool(push and push.returncode == 0)
     print("[git] durum yazildi: %s" % ("ok" if ok else "basarisiz"))
     return ok
+
+
+def git_sync_state():
+    """Remote'daki en guncel state'i al (mukerrer gonderimi onler)."""
+    if not os.path.isdir(".git"):
+        return
+    import subprocess
+    ref = os.environ.get("GITHUB_REF_NAME") or "main"
+    try:
+        subprocess.run(["git", "fetch", "origin", ref], capture_output=True,
+                       text=True, timeout=90)
+        subprocess.run(["git", "checkout", "FETCH_HEAD", "--", "state/bot_state.json"],
+                       capture_output=True, text=True, timeout=30)
+    except Exception:
+        pass
 
 
 def tg_install_document(doc):
@@ -1049,6 +1083,7 @@ def daemon(interval=1800, max_seconds=19800):
                     git_persist()
                     return 0
         if time.time() >= next_scan:
+            git_sync_state()
             print("[daemon] periyodik tarama...")
             longs, shorts, watched = scan()
             send_to_telegram(longs, shorts, watched)
