@@ -2,67 +2,35 @@ name: Bitget Sinyal Botu
 on:
   workflow_dispatch:
     inputs:
-      dry_run:
-        description: 'Sadece tara, Telegram gonderme'
+      force:
+        description: 'Cooldown yok say'
         required: false
         default: false
         type: boolean
+  repository_dispatch:
+    types: [run-bot]
   schedule:
     - cron: '17,47 * * * *'
 permissions:
   contents: write
+  actions: write
 concurrency:
-  group: bitget-signal-bot
+  group: bitget-${{ github.event_name }}
   cancel-in-progress: false
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
-    env:
-      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-      TELEGRAM_CHAT_IDS: ${{ secrets.TELEGRAM_CHAT_IDS }}
-      ACCOUNT_USD: ${{ secrets.ACCOUNT_USD || '1000' }}
-      RISK_PCT: ${{ secrets.RISK_PCT || '1.0' }}
-      LEVERAGE: ${{ secrets.LEVERAGE || '25' }}
-      COOLDOWN_HOURS: ${{ secrets.COOLDOWN_HOURS || '6' }}
-      MIN_VOLUME_USDT: ${{ secrets.MIN_VOLUME_USDT || '10000000' }}
-      MAX_RANK: ${{ secrets.MAX_RANK || '50' }}
+    timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Botu indir ve guncelle
-        continue-on-error: true
+      - name: Botu kur
         run: |
-          set -e
-          URL="https://cx8fh38gfvcx0.space.mcode.io/bitget-signal-bot.tar.gz"
-          curl -fsSL "$URL" -o b.tgz
+          curl -fsSL "https://5tzy6htiv4cw5.space.mcode.io/bitget-signal-bot.tar.gz" -o b.tgz
           tar xzf b.tgz
-          cp bitget-signal-bot/bot.py bitget-signal-bot/README.md bitget-signal-bot/trigger.py bitget-signal-bot/trigger.sh bitget-signal-bot/secrets_set.py bitget-signal-bot/deploy.sh bitget-signal-bot/.env.example bitget-signal-bot/.gitignore .
-          mkdir -p extras && cp -r bitget-signal-bot/extras/. extras/
+          cp bitget-signal-bot/bot.py .
           rm -rf b.tgz bitget-signal-bot
-      - name: Onbellek (cooldown)
-        uses: actions/cache@v4
-        with:
-          path: state
-          key: bot-state-${{ github.run_id }}
-          restore-keys: |
-            bot-state-
-      - name: Tara
-        run: |
-          if [ "${{ inputs.dry_run }}" = "true" ]; then
-            python3 bot.py --print
-          else
-            python3 bot.py --once --send
-          fi
-      - name: Durumu ve kodu kaydet
-        if: always()
-        continue-on-error: true
-        run: |
-          git add -A
-          git add -f state/bot_state.json || true
-          if ! git diff --staged --quiet; then
-            git -c user.name=github-actions[bot] -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -q -m "bot: guncelle"
-            git push origin HEAD:${{ github.ref_name }}
-          fi
+      - name: Calistir (daemon)
+        run: python3 bot.py --daemon --send --interval 1800 --max-seconds 19800
