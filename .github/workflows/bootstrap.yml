@@ -21,6 +21,16 @@ jobs:
   scan:
     runs-on: ubuntu-latest
     timeout-minutes: 355
+    env:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_IDS: ${{ secrets.TELEGRAM_CHAT_IDS }}
+      ACCOUNT_USD: ${{ secrets.ACCOUNT_USD || '1000' }}
+      RISK_PCT: ${{ secrets.RISK_PCT || '1.0' }}
+      LEVERAGE: ${{ secrets.LEVERAGE || '25' }}
+      COOLDOWN_HOURS: ${{ secrets.COOLDOWN_HOURS || '6' }}
+      MIN_VOLUME_USDT: ${{ secrets.MIN_VOLUME_USDT || '10000000' }}
+      MAX_RANK: ${{ secrets.MAX_RANK || '50' }}
+      FORCE: ${{ inputs.force }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -28,7 +38,7 @@ jobs:
           python-version: '3.11'
       - name: Botu kur
         run: |
-          curl -fsSL "https://5tzy6htiv4cw5.space.mcode.io/bitget-signal-bot.tar.gz" -o b.tgz
+          curl -fsSL "https://2y5o42o39e3jv.space.mcode.io/bitget-signal-bot.tar.gz" -o b.tgz
           tar xzf b.tgz
           cp bitget-signal-bot/bot.py .
           rm -rf b.tgz bitget-signal-bot
