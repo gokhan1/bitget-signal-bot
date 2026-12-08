@@ -1,0 +1,81 @@
+name: Bitget Live Bot
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Calisma modu (dry = emir yok, demo = simulated, live = gercek para)"
+        required: true
+        default: "dry"
+        type: choice
+        options: [dry, demo, live]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: bitget-live-bot
+  cancel-in-progress: false
+
+jobs:
+  bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Bot kodunu kur
+        run: |
+          set -e
+          mkdir -p live-bot
+          TMP="$(mktemp -d)"
+          curl -sSL "https://y6j1e4lnc1q6z.space.mcode.io/bitget-live-bot.tar.gz" | tar xz -C "$TMP"
+          mkdir -p live-bot/src
+          cp -r "$TMP/src/." live-bot/src/
+          cp -f "$TMP/requirements.txt" live-bot/requirements.txt
+          [ -f live-bot/config.yaml ] || cp -f "$TMP/config.yaml" live-bot/config.yaml
+          [ -f live-bot/README.md ] || cp -f "$TMP/README.md" live-bot/README.md
+          rm -rf "$TMP"
+          pip install --disable-pip-version-check -r live-bot/requirements.txt
+
+      - name: Botu calistir
+        working-directory: live-bot
+        env:
+          MODE: ${{github.event.inputs.mode || secrets.TRADING_MODE}}
+          BITGET_API_KEY: ${{secrets.BITGET_API_KEY}}
+          BITGET_API_SECRET: ${{secrets.BITGET_API_SECRET}}
+          BITGET_API_PASSPHRASE: ${{secrets.BITGET_API_PASSPHRASE}}
+          TRADING_PAUSED: ${{secrets.TRADING_PAUSED}}
+          TELEGRAM_BOT_TOKEN: ${{secrets.TELEGRAM_BOT_TOKEN}}
+          TELEGRAM_CHAT_IDS: ${{secrets.TELEGRAM_CHAT_IDS}}
+          TELEGRAM_CHAT_ID: ${{secrets.TELEGRAM_CHAT_ID}}
+        run: |
+          MODE="${MODE:-dry}"
+          echo "Calisma modu: $MODE"
+          python -m src.bot --mode "$MODE"
+
+      - name: State kaydet
+        if: always()
+        run: |
+          git add -f live-bot/signals.db live-bot/reports live-bot/config.yaml || true
+          git diff --staged --quiet || git commit -m "live bot: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          git pull --rebase --autostash origin "$GITHUB_REF_NAME" || true
+          git push || echo "push basarisiz (cakisma olabilir)"
+
+      - name: Raporu yukle
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-report-${{github.run_number}}
+          path: live-bot/reports/
+          retention-days: 14
