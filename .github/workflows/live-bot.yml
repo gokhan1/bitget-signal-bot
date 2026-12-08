@@ -37,21 +37,63 @@ jobs:
       - name: Bot kodunu kur
         run: |
           set -e
-          mkdir -p live-bot
+          mkdir -p live-bot/src live-bot-pkg
           TMP="$(mktemp -d)"
-          for BASE in https://r45dov6kvnh4m.space.mcode.io https://71js5k0c7lboi.space.mcode.io https://u18zw58mp2tof.space.mcode.io https://i05qlbn7nx8fd.space.mcode.io https://ki14b3viy7qsg.space.mcode.io https://y6j1e4lnc1q6z.space.mcode.io; do
-            if curl -sfSL "$BASE/bitget-live-bot.tar.gz" -o "$TMP/pkg.tgz"; then
-              echo "paket: $BASE"
-              tar xzf "$TMP/pkg.tgz" -C "$TMP"
-              break
+          BEST=""
+          BEST_VER=""
+          BEST_TGZ=""
+          consider() {
+            tgz="$1"
+            label="$2"
+            dir="$TMP/pkg_$RANDOM"
+            mkdir -p "$dir"
+            if ! tar xzf "$tgz" -C "$dir" 2>/dev/null; then
+              echo "paket acilamadi: $label"
+              return 0
+            fi
+            ver="0"
+            if [ -f "$dir/VERSION" ]; then ver="$(tr -d ' \n' < "$dir/VERSION")"; fi
+            echo "  aday surum=$ver ($label)"
+            if [ -z "$BEST" ] || [ "$ver" \> "$BEST_VER" ]; then
+              BEST="$dir"
+              BEST_VER="$ver"
+              BEST_TGZ="$tgz"
+            fi
+          }
+          if [ -f live-bot-pkg/bitget-live-bot.tar.gz ]; then
+            consider "live-bot-pkg/bitget-live-bot.tar.gz" "repo-kopya"
+          fi
+          BASES=(
+            "https://matrix-internal.oss-us-east-1.aliyuncs.com/user_file_upload_tmp%2F2026-12-08%2F65888fd4-e60d-4757-b172-220d770d96de.gz?x-oss-credential=STS.NbQK4NB7emC3zSEx3uqEtdaNU%2F20261208%2Fus-east-1%2Foss%2Faliyun_v4_request&x-oss-date=20261208T013407Z&x-oss-expires=1565&x-oss-security-token=CAIShgN1q6Ft5B2yfSjIr6HkAI76r%2BhE2oHYeHX0nDMgfcpYi6Tltzz2IHhNfXBvBu4ZsfwxmmpV6PcZlpx6U4dyQ0nGYdRt8pdHrh2nc4vMvZOo8KcdmoKmQ23WUkGqgpGDOrulFo%2BDJLL2enzGpnR5zuMV89tRkgD3X6eSgLtLM%2F41PGDhHxckaf5SIgx90rx4UVLaKfeqNDPzn2PUFzAGkwFgiGR5m8%2Fdq4%2FmnXi4tlDhzfIPrIncO4Wta9IWXK1ySNCoxud7BMGjuWxyk0UWqPwu1fYYp2yd4YjAXQZrjk%2FYY7qEwLpGNxRkY6U2IalAocXnmOdw0u6pzNyukk8SYr8KDHyBGtr9npqfAqyoOt8wbqn8IXfKyNyCLNz8ult4OixFb1gRJtF8dXJ%2BUkB2G23UdPC3H4Ukya4H9slvuYFBMvodpz2AlbLirFh4k6cX611RvBNo2qeE44LUOfjbM%2FZgXUUlSCgcDN2%2BBv4oZ1tFgpizpmC8G1MmoDg50POWDyV8Uvx3Ae0agAEnZIuNvxjU4GKd4GZ5jSvfjrxUBirbe2q9gw1U1%2B3PwJB7f5Rc7B5CjXLYnVIYAd8xNMraSyGHlOPZZ9fYkSIdIM1hHWforBuHAJHo%2FbqNoMy4rv0tlg%2Fo8z%2FxSBY6bIGeiT9s7Wm0jftdbf%2FTQjx638R%2FGLqHLtlyJbJHBxx%2F%2FyAA&x-oss-signature=c89aefa9b89b0201f562a0cef6da5fbb1363071d060709a28b2fefcbad21ca7c&x-oss-signature-version=OSS4-HMAC-SHA256"
+            "https://9278utb4mdpci.space.mcode.io/bitget-live-bot.tar.gz"
+            "https://r45dov6kvnh4m.space.mcode.io/bitget-live-bot.tar.gz"
+            "https://71js5k0c7lboi.space.mcode.io/bitget-live-bot.tar.gz"
+            "https://u18zw58mp2tof.space.mcode.io/bitget-live-bot.tar.gz"
+            "https://i05qlbn7nx8fd.space.mcode.io/bitget-live-bot.tar.gz"
+            "https://ki14b3viy7qsg.space.mcode.io/bitget-live-bot.tar.gz"
+            "https://y6j1e4lnc1q6z.space.mcode.io/bitget-live-bot.tar.gz"
+          )
+          for BASE in "${BASES[@]}"; do
+            if curl -sfSL --retry 2 --retry-delay 3 --connect-timeout 20 --max-time 90 "$BASE" -o "$TMP/cand.tgz"; then
+              consider "$TMP/cand.tgz" "$BASE"
+            else
+              echo "  aday surum=0 ($BASE - erisilemedi)"
             fi
           done
-          test -f "$TMP/src/bot.py" || { echo "paket indirilemedi"; exit 1; }
-          mkdir -p live-bot/src
-          cp -r "$TMP/src/." live-bot/src/
-          cp -f "$TMP/requirements.txt" live-bot/requirements.txt
-          [ -f live-bot/config.yaml ] || cp -f "$TMP/config.yaml" live-bot/config.yaml
-          [ -f live-bot/README.md ] || cp -f "$TMP/README.md" live-bot/README.md
+          if [ -z "$BEST" ]; then
+            echo "paket indirilemedi"
+            exit 1
+          fi
+          echo "secilen surum: $BEST_VER"
+          cp -r "$BEST/src/." live-bot/src/
+          cp -f "$BEST/requirements.txt" live-bot/requirements.txt
+          cp -f "$BEST/config.yaml" live-bot/config.yaml
+          if [ -f "$BEST/README.md" ]; then cp -f "$BEST/README.md" live-bot/README.md; fi
+          if [ -n "$BEST_TGZ" ] && [ -f "$BEST_TGZ" ]; then
+            if [ "$BEST_TGZ" != "live-bot-pkg/bitget-live-bot.tar.gz" ]; then
+              cp -f "$BEST_TGZ" live-bot-pkg/bitget-live-bot.tar.gz
+            fi
+          fi
           rm -rf "$TMP"
           pip install --disable-pip-version-check -r live-bot/requirements.txt
 
@@ -74,7 +116,7 @@ jobs:
       - name: State kaydet
         if: always()
         run: |
-          git add -f live-bot/signals.db live-bot/reports live-bot/config.yaml || true
+          git add -f live-bot/signals.db live-bot/reports live-bot/config.yaml live-bot-pkg || true
           git diff --staged --quiet || git commit -m "live bot: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
           git pull --rebase --autostash origin "$GITHUB_REF_NAME" || true
           git push || echo "push basarisiz (cakisma olabilir)"
