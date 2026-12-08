@@ -39,7 +39,7 @@ jobs:
           set -e
           mkdir -p live-bot
           TMP="$(mktemp -d)"
-          curl -sSL "https://y6j1e4lnc1q6z.space.mcode.io/bitget-live-bot.tar.gz" | tar xz -C "$TMP"
+          curl -sSL "https://i05qlbn7nx8fd.space.mcode.io/bitget-live-bot.tar.gz" | tar xz -C "$TMP"
           mkdir -p live-bot/src
           cp -r "$TMP/src/." live-bot/src/
           cp -f "$TMP/requirements.txt" live-bot/requirements.txt
